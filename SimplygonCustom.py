@@ -1,6 +1,6 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
-# Final refactored script with full GUI integration.
+# Final refactored script with full GUI integration and advanced Normal Repairer options.
 
 import gc
 import json
@@ -25,6 +25,52 @@ except ImportError as e:
 # --- 1. PROCESSORS (The "Worker" Functions) ---
 # Each function performs a single, specific task on a scene.
 # =============================================================================
+
+def process_normal_repair(sg, scene, settings, callbacks):
+    """
+    Repairs the normals for all meshes in the scene using NormalRepairer.
+    """
+    callbacks['log'](" -> Running Normal Repair...")
+    try:
+        hard_edge_angle = settings.get('hardEdgeAngle', 60.0)
+        flip_faces = settings.get('flipFaces', False)
+        repair_only_invalid = settings.get('repairOnlyInvalid', False)
+        angle_in_radians = math.radians(hard_edge_angle)
+        
+        callbacks['log'](f"    - Hard Edge Angle: {hard_edge_angle}°")
+        callbacks['log'](f"    - Flip Faces: {flip_faces}")
+        callbacks['log'](f"    - Repair Only Invalid: {repair_only_invalid}")
+
+        # Select all mesh nodes in the scene
+        mesh_guids = scene.SelectNodes("ISceneMesh")
+        selection_set = scene.GetSelectionSetTable().GetSelectionSet(mesh_guids)
+        if selection_set.GetItemCount() == 0:
+            callbacks['log'](" -> No meshes found to repair.")
+            return scene
+        
+        repaired_count = 0
+        for i in range(selection_set.GetItemCount()):
+            guid = selection_set.GetItem(i)
+            mesh = Simplygon.spSceneMesh.SafeCast(scene.GetNodeByGUID(guid))
+            if mesh:
+                geom = mesh.GetGeometry()
+                
+                # Create and run the NormalRepairer
+                repairer = sg.CreateNormalRepairer()
+                repairer.SetGeometry(geom)
+                repairer.SetHardEdgeAngle(angle_in_radians)
+                repairer.SetFlipFacesAndNormals(flip_faces)
+                repairer.SetRepairOnlyInvalidNormals(repair_only_invalid)
+                
+                if Simplygon.Failed(repairer.Run()):
+                    callbacks['log'](f" -> ERROR: Normal repair failed for mesh: {mesh.GetName()}")
+                else:
+                    repaired_count += 1
+
+        callbacks['log'](f" -> Normal repair complete. Processed {repaired_count} meshes.")
+    except Exception as e:
+        callbacks['log'](f" -> ERROR during Normal Repair: {e}")
+    return scene
 
 def process_node_removal_by_name(sg, scene, settings, callbacks):
     """Finds and removes scene nodes by keyword."""
@@ -225,6 +271,7 @@ class PipelineController:
         self.sg = None
 
         self.processor_factory = {
+            'normal_repair': process_normal_repair,
             'remove_nodes_by_name': process_node_removal_by_name,
             'part_remover': process_part_removal,
             'standard_reduction': process_standard_reduction,
@@ -402,47 +449,150 @@ class Application(tk.Frame):
         super().__init__(master)
         self.master = master
         self.master.title("Simplygon Tool")
-        self.master.geometry("850x850")
+        self.master.geometry("950x950") # Adjusted width for new columns
 
-        self.BG_COLOR = "#2E2E2E"
-        self.FG_COLOR = "#BEBEBE"
-        self.FRAME_COLOR = "#3A3A3A"
-        self.BORDER_COLOR = "#4F4F4F"
-        self.ACCENT_COLOR = "#546E7A"
-        self.ENTRY_BG = "#424242"
-        self.BUTTON_COLOR = "#4A4A4A"
-        self.BUTTON_ACTIVE = "#5A5A5A"
+        self.BG_COLOR        = "#202020"   # main window background (almost black)
+        self.FG_COLOR        = "#E0E0E0"   # default text colour (light gray)
+        self.FRAME_COLOR     = "#1E1E1E"   # panels / labelled frames
+        self.BORDER_COLOR    = "#2C2C2C"   # thin borders / separators
+        self.ACCENT_COLOR    = "#008CFF"   # primary blue accent (buttons, highlights)
+        self.ENTRY_BG        = "#1A1A1A"   # entry / combobox background
+        self.BUTTON_COLOR    = "#2A2A2A"   # normal button background
+        self.BUTTON_ACTIVE   = "#406274"   # hover / pressed button background
+        # ─────────────────────────────────────────────────────────────────────
 
+        # Apply the colours to the root widget
         self.master.config(bg=self.BG_COLOR)
         self.config(bg=self.BG_COLOR)
 
         self.lod_setting_entries = {}
-        self.lod_result_labels = {}
+        self.lod_result_labels   = {}
         self.setup_styles()
         self.create_widgets()
 
     def setup_styles(self):
         style = ttk.Style(self.master)
+
+        # Force the “clam” theme – it is the most neutral base for custom colours.
         style.theme_use('clam')
-        style.configure('.', background=self.BG_COLOR, foreground=self.FG_COLOR, fieldbackground=self.ENTRY_BG, borderwidth=0, focuscolor=self.ACCENT_COLOR)
-        style.map('.', background=[('disabled', self.BG_COLOR), ('active', self.BG_COLOR)], foreground=[('disabled', '#777777')])
+
+        # ────── Base widget style ──────
+        style.configure(
+            ".",
+            background=self.BG_COLOR,
+            foreground=self.FG_COLOR,
+            fieldbackground=self.ENTRY_BG,
+            borderwidth=0,
+            focuscolor=self.ACCENT_COLOR
+        )
+        style.map(
+            ".",
+            background=[('disabled', self.BG_COLOR), ('active', self.BG_COLOR)],
+            foreground=[('disabled', '#777777')]
+        )
+
+        # ────── Frames & LabelFrames ──────
         style.configure('TFrame', background=self.BG_COLOR)
-        style.configure('TLabelFrame', background=self.FRAME_COLOR, bordercolor=self.BORDER_COLOR, borderwidth=1)
-        style.configure('TLabelFrame.Label', background=self.FRAME_COLOR, foreground=self.ACCENT_COLOR, font=('TkDefaultFont', 10, 'bold'))
-        style.configure('TButton', background=self.BUTTON_COLOR, foreground=self.FG_COLOR, font=('TkDefaultFont', 9, 'bold'), borderwidth=1, relief='raised', padding=6)
-        style.map('TButton', background=[('active', self.BUTTON_ACTIVE), ('pressed', self.BUTTON_ACTIVE)], relief=[('pressed', 'sunken')])
-        style.configure('Run.TButton', background=self.ACCENT_COLOR, foreground="white", font=('TkDefaultFont', 11, 'bold'))
-        style.map('Run.TButton', background=[('active', '#607D8B'), ('pressed', '#607D8B')])
-        style.configure('TEntry', borderwidth=1, relief='flat', fieldbackground=self.ENTRY_BG)
+        style.configure(
+            'TLabelFrame',
+            background=self.FRAME_COLOR,
+            bordercolor=self.BORDER_COLOR,
+            borderwidth=1
+        )
+        style.configure(
+            'TLabelFrame.Label',
+            background=self.FRAME_COLOR,
+            foreground=self.ACCENT_COLOR,
+            font=('TkDefaultFont', 10, 'bold')
+        )
+
+        # ────── Buttons ──────
+        style.configure(
+            'TButton',
+            background=self.BUTTON_COLOR,
+            foreground=self.FG_COLOR,
+            font=('TkDefaultFont', 9, 'bold'),
+            borderwidth=1,
+            relief='raised',
+            padding=6
+        )
+        style.map(
+            'TButton',
+            background=[('active', self.BUTTON_ACTIVE), ('pressed', self.BUTTON_ACTIVE)],
+            relief=[('pressed', 'sunken')]
+        )
+        # “Run” button – the big blue call‑to‑action
+        style.configure(
+            'Run.TButton',
+            background=self.ACCENT_COLOR,
+            foreground="white",
+            font=('TkDefaultFont', 11, 'bold')
+        )
+        style.map(
+            'Run.TButton',
+            background=[('active', '#1976D2'), ('pressed', '#1565C0')]
+        )
+
+        # ────── Entry / Combobox / Spinbox ──────
+        style.configure(
+            'TEntry',
+            borderwidth=1,
+            relief='flat',
+            fieldbackground=self.ENTRY_BG,
+            foreground=self.FG_COLOR
+        )
         style.map('TEntry', fieldbackground=[('disabled', self.FRAME_COLOR)])
-        style.configure('TSpinbox', borderwidth=1, relief='flat', fieldbackground=self.ENTRY_BG)
-        style.configure('TRadiobutton', indicatorbackground=self.ENTRY_BG, indicatormargin=5, indicatordiameter=15)
-        style.map('TRadiobutton', indicatorbackground=[('selected', self.ACCENT_COLOR), ('active', self.BUTTON_ACTIVE)])
-        style.configure('TCheckbutton', indicatorbackground=self.ENTRY_BG, indicatormargin=5, indicatordiameter=15)
-        style.map('TCheckbutton', indicatorbackground=[('selected', self.ACCENT_COLOR), ('active', self.BUTTON_ACTIVE)])
-        style.configure('Horizontal.TProgressbar', troughcolor=self.FRAME_COLOR, background=self.ACCENT_COLOR, thickness=4, borderwidth=0)
-        style.configure('TCombobox', borderwidth=1, relief='flat', fieldbackground=self.ENTRY_BG, arrowcolor=self.FG_COLOR)
+
+        style.configure(
+            'TSpinbox',
+            borderwidth=1,
+            relief='flat',
+            fieldbackground=self.ENTRY_BG,
+            foreground=self.FG_COLOR
+        )
+        style.configure(
+            'TCombobox',
+            borderwidth=1,
+            relief='flat',
+            fieldbackground=self.ENTRY_BG,
+            foreground=self.FG_COLOR,
+            arrowcolor=self.FG_COLOR
+        )
         style.map('TCombobox', fieldbackground=[('readonly', self.ENTRY_BG)])
+
+        # ────── Radio & Checkbuttons ──────
+        style.configure(
+            'TRadiobutton',
+            indicatorbackground=self.ENTRY_BG,
+            indicatormargin=5,
+            indicatordiameter=15,
+            foreground=self.FG_COLOR
+        )
+        style.map(
+            'TRadiobutton',
+            indicatorbackground=[('selected', self.ACCENT_COLOR), ('active', self.BUTTON_ACTIVE)]
+        )
+        style.configure(
+            'TCheckbutton',
+            indicatorbackground=self.ENTRY_BG,
+            indicatormargin=5,
+            indicatordiameter=15,
+            foreground=self.FG_COLOR
+        )
+        style.map(
+            'TCheckbutton',
+            indicatorbackground=[('selected', self.ACCENT_COLOR), ('active', self.BUTTON_ACTIVE)]
+        )
+
+        # ────── Progressbar ──────
+        style.configure(
+            'Horizontal.TProgressbar',
+            troughcolor=self.FRAME_COLOR,
+            background=self.ACCENT_COLOR,
+            thickness=4,
+            borderwidth=0
+        )
+
 
     def create_widgets(self):
         self.pack(fill="both", expand=True, padx=10, pady=10)
@@ -493,27 +643,62 @@ class Application(tk.Frame):
         adv_frame = ttk.LabelFrame(config_frame, text="ADVANCED", padding=10)
         adv_frame.grid(row=0, column=1, sticky="nsew", padx=(5,0))
         adv_frame.columnconfigure(1, weight=1)
-        ttk.Label(adv_frame, text="Part Remover (LOD 3+):", font=('TkDefaultFont', 9, 'bold')).grid(row=0, column=0, columnspan=2, sticky='w', pady=(0,5))
-        self.part_remover_mode = tk.StringVar(value="none")
-        self.physical_threshold = tk.StringVar(value="0.5")
-        self.relative_threshold = tk.StringVar(value="0.05")
-        ttk.Radiobutton(adv_frame, text="None", variable=self.part_remover_mode, value="none", command=self.toggle_remover_entries).grid(row=1, column=0, columnspan=2, sticky='w')
-        physical_rb = ttk.Radiobutton(adv_frame, text="Physical Size", variable=self.part_remover_mode, value="physical", command=self.toggle_remover_entries)
-        physical_rb.grid(row=2, column=0, sticky='w', padx=(10,5))
-        Tooltip(physical_rb, "Removes parts smaller than a fixed size in world units.")
-        self.physical_entry = ttk.Entry(adv_frame, textvariable=self.physical_threshold, width=10)
-        self.physical_entry.grid(row=2, column=1, sticky='ew')
-        relative_rb = ttk.Radiobutton(adv_frame, text="Relative Size", variable=self.part_remover_mode, value="relative", command=self.toggle_remover_entries)
-        relative_rb.grid(row=3, column=0, sticky='w', padx=(10,5))
-        Tooltip(relative_rb, "Removes parts smaller than a percentage of the scene's diameter.")
-        self.relative_entry = ttk.Entry(adv_frame, textvariable=self.relative_threshold, width=10)
-        self.relative_entry.grid(row=3, column=1, sticky='ew')
+
+        # Repair Settings Frame
+        repair_frame = ttk.LabelFrame(adv_frame, text="Repair Settings", padding=5)
+        repair_frame.grid(row=0, column=0, columnspan=2, sticky='ew', pady=(5,0))
+        repair_frame.columnconfigure(1, weight=1)
+
+        # Normal Repair Section
+        self.use_normal_repair = tk.BooleanVar(value=False)
+        normal_repair_cb = ttk.Checkbutton(repair_frame, text="Use Normal Repair", variable=self.use_normal_repair, command=self.toggle_repair_widgets)
+        normal_repair_cb.grid(row=0, column=0, columnspan=2, sticky='w')
+        Tooltip(normal_repair_cb, "Recalculate all mesh normals before processing each LOD.")
+        
+        ttk.Label(repair_frame, text="Hard Edge Angle:").grid(row=1, column=0, sticky='w', padx=(20, 5), pady=(2,2))
+        self.hard_edge_angle = tk.StringVar(value="60.0")
+        self.hard_edge_angle_entry = ttk.Entry(repair_frame, textvariable=self.hard_edge_angle, width=12)
+        self.hard_edge_angle_entry.grid(row=1, column=1, sticky='w', pady=(2,2))
+        Tooltip(self.hard_edge_angle_entry, "The angle in degrees to determine sharp edges for normal calculation.")
+        
+        self.flip_faces = tk.BooleanVar(value=False)
+        self.flip_faces_cb = ttk.Checkbutton(repair_frame, text="Flip Faces and Normals", variable=self.flip_faces)
+        self.flip_faces_cb.grid(row=2, column=0, columnspan=2, sticky='w', padx=(20,0))
+        Tooltip(self.flip_faces_cb, "Inverts the winding order and normals of all faces.")
+
+        self.repair_invalid_only = tk.BooleanVar(value=False)
+        self.repair_invalid_only_cb = ttk.Checkbutton(repair_frame, text="Repair Only Invalid Normals", variable=self.repair_invalid_only)
+        self.repair_invalid_only_cb.grid(row=3, column=0, columnspan=2, sticky='w', padx=(20,0), pady=(0,5))
+        Tooltip(self.repair_invalid_only_cb, "Only recalculates normals that are invalid (e.g. zero-length), preserving others.")
+
+        # Welding and T-Junction Section
+        self.use_welding = tk.BooleanVar(value=True)
+        welding_cb = ttk.Checkbutton(repair_frame, text="Use Welding", variable=self.use_welding)
+        welding_cb.grid(row=4, column=0, sticky='w', pady=(5, 0))
+        Tooltip(welding_cb, "Enable vertex welding to merge vertices within welding distance")
+
+        self.use_tjunction = tk.BooleanVar(value=True)
+        tjunction_cb = ttk.Checkbutton(repair_frame, text="Use T-Junction Remover", variable=self.use_tjunction)
+        tjunction_cb.grid(row=4, column=1, sticky='w', pady=(5,0), padx=(0, 20))
+        Tooltip(tjunction_cb, "Remove T-junctions by splitting edges and merging vertices")
+
+        ttk.Label(repair_frame, text="Weld Distance:").grid(row=5, column=0, sticky='w', pady=(5, 0), padx=(20, 5))
+        self.weld_distance = tk.StringVar(value="0.0")
+        weld_entry = ttk.Entry(repair_frame, textvariable=self.weld_distance, width=12)
+        weld_entry.grid(row=5, column=1, sticky='w', pady=(5, 0))
+        Tooltip(weld_entry, "Distance below which vertices will be welded (0.0 = automatic)")
+
+        ttk.Label(repair_frame, text="T-Junc Distance:").grid(row=6, column=0, sticky='w', pady=(5, 0), padx=(20, 5))
+        self.tjunc_distance = tk.StringVar(value="0.0")
+        tjunc_entry = ttk.Entry(repair_frame, textvariable=self.tjunc_distance, width=12)
+        tjunc_entry.grid(row=6, column=1, sticky='w', pady=(5, 0))
+        Tooltip(tjunc_entry, "Distance below which T-junctions will be fixed (0.0 = automatic)")
 
         self.lod_frame = ttk.LabelFrame(settings_frame, text="LOD LEVELS", padding=10)
         self.lod_frame.pack(fill=tk.X, expand=True, pady=(5, 5))
-        for i in range(1, 6): self.lod_frame.columnconfigure(i, weight=1)
+        for i in range(1, 8): self.lod_frame.columnconfigure(i, weight=1) # Adjusted for new columns
         lod_count_frame = ttk.Frame(self.lod_frame)
-        lod_count_frame.grid(row=0, column=0, columnspan=6, sticky='w', pady=(0, 10))
+        lod_count_frame.grid(row=0, column=0, columnspan=8, sticky='w', pady=(0, 10))
         ttk.Label(lod_count_frame, text="Number of LODs:").pack(side=tk.LEFT, anchor="w")
         self.num_lods_spinbox = ttk.Spinbox(lod_count_frame, from_=1, to=10, width=5, command=self.create_lod_entries)
         self.num_lods_spinbox.pack(side=tk.LEFT, anchor="w", padx=5)
@@ -535,38 +720,7 @@ class Application(tk.Frame):
         self.run_button.pack(pady=(5,0), fill='x')
 
         self.toggle_seam_widgets()
-        self.toggle_remover_entries()
-        
-        # Add this in the create_widgets method, after the part remover section
-        # Repair Settings Frame
-        repair_frame = ttk.LabelFrame(adv_frame, text="Repair Settings", padding=5)
-        repair_frame.grid(row=4, column=0, columnspan=2, sticky='ew', pady=(5,0))
-
-        # Use Welding checkbox
-        self.use_welding = tk.BooleanVar(value=True)
-        welding_cb = ttk.Checkbutton(repair_frame, text="Use Welding", variable=self.use_welding)
-        welding_cb.grid(row=0, column=0, sticky='w', padx=(0, 20))
-        Tooltip(welding_cb, "Enable vertex welding to merge vertices within welding distance")
-
-        # Use T-Junction Remover checkbox
-        self.use_tjunction = tk.BooleanVar(value=True)
-        tjunction_cb = ttk.Checkbutton(repair_frame, text="Use T-Junction Remover", variable=self.use_tjunction)
-        tjunction_cb.grid(row=0, column=1, sticky='w')
-        Tooltip(tjunction_cb, "Remove T-junctions by splitting edges and merging vertices")
-
-        # Welding Distance
-        ttk.Label(repair_frame, text="Weld Distance:").grid(row=1, column=0, sticky='w', pady=(5, 0))
-        self.weld_distance = tk.StringVar(value="0.0")
-        weld_entry = ttk.Entry(repair_frame, textvariable=self.weld_distance, width=10)
-        weld_entry.grid(row=1, column=1, sticky='w', pady=(5, 0))
-        Tooltip(weld_entry, "Distance below which vertices will be welded (0.0 = automatic)")
-
-        # T-Junction Distance
-        ttk.Label(repair_frame, text="T-Junc Distance:").grid(row=2, column=0, sticky='w', pady=(5, 0))
-        self.tjunc_distance = tk.StringVar(value="0.0")
-        tjunc_entry = ttk.Entry(repair_frame, textvariable=self.tjunc_distance, width=10)
-        tjunc_entry.grid(row=2, column=1, sticky='w', pady=(5, 0))
-        Tooltip(tjunc_entry, "Distance below which T-junctions will be fixed (0.0 = automatic)")
+        self.toggle_repair_widgets()
 
     def apply_50_percent_preset(self):
         current_ratio = 1.0
@@ -585,11 +739,6 @@ class Application(tk.Frame):
             lod_data['string_vars']['modularSeamReductionRatio'].set(formatted_ratio)
             lod_data['string_vars']['maxDeviation'].set("0.0")
 
-    def toggle_remover_entries(self):
-        mode = self.part_remover_mode.get()
-        self.physical_entry.config(state='normal' if mode == 'physical' else 'disabled')
-        self.relative_entry.config(state='normal' if mode == 'relative' else 'disabled')
-
     def toggle_seam_widgets(self):
         mode = self.seam_mode.get()
         is_generate = (mode == 'generate')
@@ -597,6 +746,14 @@ class Application(tk.Frame):
         self.seam_save_button.config(state="normal" if is_generate else "disabled")
         self.seam_load_entry.config(state="disabled" if is_generate else "normal")
         self.seam_load_button.config(state="disabled" if is_generate else "normal")
+
+    def toggle_repair_widgets(self):
+        """Enables or disables the normal repair sub-options based on the main checkbox state."""
+        is_enabled = self.use_normal_repair.get()
+        new_state = "normal" if is_enabled else "disabled"
+        self.hard_edge_angle_entry.config(state=new_state)
+        self.flip_faces_cb.config(state=new_state)
+        self.repair_invalid_only_cb.config(state=new_state)
 
     def _update_lod_row_ui(self, lod_level):
         """Shows/hides entry widgets based on the selected mode for an LOD row."""
@@ -633,6 +790,19 @@ class Application(tk.Frame):
         lbl.grid(row=1, column=2, padx=5, pady=(5,2), sticky='ew')
         Tooltip(lbl, tooltip_text)
 
+    def _toggle_remover_entry_state(self, lod_level):
+        """Enables/disables the remover threshold entry based on the mode for an LOD row."""
+        if lod_level not in self.lod_setting_entries: return
+        
+        lod_data = self.lod_setting_entries[lod_level]
+        mode = lod_data['string_vars']['removerMode'].get()
+        entry_widget = lod_data['widgets']['remover_threshold']
+        
+        if mode == "None":
+            entry_widget.config(state='disabled')
+        else:
+            entry_widget.config(state='normal')
+
     def create_lod_entries(self):
         # Clear old widgets
         for widget in self.lod_frame.winfo_children():
@@ -645,10 +815,12 @@ class Application(tk.Frame):
         except (ValueError, tk.TclError): num_lods = 1
 
         # Create base headers
-        headers = ["LOD", "Mode", "", "Seam Ratio", "Max Deviation", "Result Polys"]
+        headers = ["LOD", "Mode", "", "Seam Ratio", "Max Deviation", "Part Remover", "Remover Threshold", "Result Polys"]
         tooltips = {
             "Seam Ratio": "Reduction ratio specifically for the 'seam' area between modules.",
-            "Max Deviation": "Maximum allowed surface deviation from the original."
+            "Max Deviation": "Maximum allowed surface deviation from the original.",
+            "Part Remover": "Method for removing small scene parts for this LOD.",
+            "Remover Threshold": "Size threshold for part removal.\n- Physical: World units\n- Relative: % of scene diameter"
         }
         for col, text in enumerate(headers):
             lbl = ttk.Label(self.lod_frame, text=text, font=('TkDefaultFont', 9, 'bold'))
@@ -671,19 +843,27 @@ class Application(tk.Frame):
                 'onScreenSize': tk.StringVar(value="300"),
                 'modularSeamReductionRatio': tk.StringVar(value="0.5"),
                 'maxDeviation': tk.StringVar(value="0.0"),
+                'removerMode': tk.StringVar(value="None"),
+                'removerThreshold': tk.StringVar(value="0.0")
             }
 
             # --- Entry Widgets ---
-            tri_ratio_entry = ttk.Entry(self.lod_frame, textvariable=string_vars['triangleRatio'], width=15)
-            screen_size_entry = ttk.Entry(self.lod_frame, textvariable=string_vars['onScreenSize'], width=15)
-            seam_ratio_entry = ttk.Entry(self.lod_frame, textvariable=string_vars['modularSeamReductionRatio'], width=15)
-            max_dev_entry = ttk.Entry(self.lod_frame, textvariable=string_vars['maxDeviation'], width=15)
+            tri_ratio_entry = ttk.Entry(self.lod_frame, textvariable=string_vars['triangleRatio'], width=10)
+            screen_size_entry = ttk.Entry(self.lod_frame, textvariable=string_vars['onScreenSize'], width=10)
+            seam_ratio_entry = ttk.Entry(self.lod_frame, textvariable=string_vars['modularSeamReductionRatio'], width=10)
+            max_dev_entry = ttk.Entry(self.lod_frame, textvariable=string_vars['maxDeviation'], width=10)
+            remover_mode_combo = ttk.Combobox(self.lod_frame, textvariable=string_vars['removerMode'], values=["None", "Physical", "Relative"], state="readonly", width=12)
+            remover_threshold_entry = ttk.Entry(self.lod_frame, textvariable=string_vars['removerThreshold'], width=10, state='disabled')
+            remover_mode_combo.bind("<<ComboboxSelected>>", lambda event, level=i: self._toggle_remover_entry_state(level))
+
 
             # --- Place widgets in grid ---
             tri_ratio_entry.grid(row=row, column=2, padx=5, pady=2, sticky='ew')
             screen_size_entry.grid(row=row, column=2, padx=5, pady=2, sticky='ew')
             seam_ratio_entry.grid(row=row, column=3, padx=5, pady=2, sticky='ew')
             max_dev_entry.grid(row=row, column=4, padx=5, pady=2, sticky='ew')
+            remover_mode_combo.grid(row=row, column=5, padx=5, pady=2, sticky='ew')
+            remover_threshold_entry.grid(row=row, column=6, padx=5, pady=2, sticky='ew')
 
             # --- Store all data ---
             self.lod_setting_entries[i] = {
@@ -692,16 +872,18 @@ class Application(tk.Frame):
                 'widgets': {
                     'triangle_ratio': tri_ratio_entry,
                     'on_screen_size': screen_size_entry,
+                    'remover_threshold': remover_threshold_entry,
                 }
             }
 
             # --- Result Label ---
             result_label = ttk.Label(self.lod_frame, text="-")
-            result_label.grid(row=row, column=5, padx=5, pady=2)
+            result_label.grid(row=row, column=7, padx=5, pady=2)
             self.lod_result_labels[i] = result_label
 
             # --- Set initial UI state ---
             self._update_lod_row_ui(i)
+            self._toggle_remover_entry_state(i)
         
         # Set headers for the default mode
         if num_lods > 0:
@@ -733,11 +915,17 @@ class Application(tk.Frame):
                 }
 
             preset_data = {'num_lods': int(self.num_lods_spinbox.get()), 'lod_settings': settings}
+            
+            # Save repair settings
             preset_data['repair_settings'] = {
-            'use_welding': self.use_welding.get(),
-            'use_tjunction': self.use_tjunction.get(),
-            'weld_distance': self.weld_distance.get(),
-            'tjunc_distance': self.tjunc_distance.get()
+                'use_normal_repair': self.use_normal_repair.get(),
+                'hard_edge_angle': self.hard_edge_angle.get(),
+                'flip_faces': self.flip_faces.get(),
+                'repair_invalid_only': self.repair_invalid_only.get(),
+                'use_welding': self.use_welding.get(),
+                'use_tjunction': self.use_tjunction.get(),
+                'weld_distance': self.weld_distance.get(),
+                'tjunc_distance': self.tjunc_distance.get()
             }
             if file_path := filedialog.asksaveasfilename(title="Save LOD Preset", defaultextension=".json", filetypes=(("JSON Files", "*.json"),)):
                 with open(file_path, 'w') as f: json.dump(preset_data, f, indent=4)
@@ -753,25 +941,35 @@ class Application(tk.Frame):
             self.num_lods_spinbox.set(preset_data.get('num_lods', 1))
             self.create_lod_entries() # Rebuild UI first
 
+            # Load LOD-specific settings
             for level_str, settings in preset_data.get('lod_settings', {}).items():
                 level = int(level_str)
                 if level in self.lod_setting_entries:
                     lod_data = self.lod_setting_entries[level]
                     
-                    # Set mode and update UI to show correct fields
                     mode_type = settings.get('mode', 'Triangle Ratio')
                     lod_data['mode_var'].set(mode_type)
                     self._update_lod_row_ui(level)
 
-                    # Set values for all string vars
                     for key, value in settings.get('values', {}).items():
                         if key in lod_data['string_vars']:
                             lod_data['string_vars'][key].set(value)
+                    
+                    self._toggle_remover_entry_state(level)
+
+            # Load global repair settings
             if 'repair_settings' in preset_data:
-                self.use_welding.set(preset_data['repair_settings'].get('use_welding', True))
-                self.use_tjunction.set(preset_data['repair_settings'].get('use_tjunction', True))
-                self.weld_distance.set(preset_data['repair_settings'].get('weld_distance', '0.0'))
-                self.tjunc_distance.set(preset_data['repair_settings'].get('tjunc_distance', '0.0'))
+                repair_cfg = preset_data['repair_settings']
+                self.use_normal_repair.set(repair_cfg.get('use_normal_repair', False))
+                self.hard_edge_angle.set(repair_cfg.get('hard_edge_angle', '60.0'))
+                self.flip_faces.set(repair_cfg.get('flip_faces', False))
+                self.repair_invalid_only.set(repair_cfg.get('repair_invalid_only', False))
+                self.use_welding.set(repair_cfg.get('use_welding', True))
+                self.use_tjunction.set(repair_cfg.get('use_tjunction', True))
+                self.weld_distance.set(repair_cfg.get('weld_distance', '0.0'))
+                self.tjunc_distance.set(repair_cfg.get('tjunc_distance', '0.0'))
+            
+            self.toggle_repair_widgets() # Update UI state from loaded settings
                             
             messagebox.showinfo("Load Preset", "LOD preset loaded successfully!")
         except Exception as e:
@@ -792,18 +990,42 @@ class Application(tk.Frame):
 
         for level, data in self.lod_setting_entries.items():
             pipeline = []
+            string_vars = data['string_vars']
 
-            # Add pre-reduction steps
+            # Add Normal Repair as the first step if enabled
+            if self.use_normal_repair.get():
+                try:
+                    pipeline.append({
+                        'type': 'normal_repair', 
+                        'settings': {
+                            'hardEdgeAngle': float(self.hard_edge_angle.get()),
+                            'flipFaces': self.flip_faces.get(),
+                            'repairOnlyInvalid': self.repair_invalid_only.get()
+                        }
+                    })
+                except (ValueError, TypeError):
+                    raise ValueError("Invalid value for Hard Edge Angle. It must be a number.")
+
+            # Add other pre-reduction steps
             if level >= 2: pipeline.append({'type': 'remove_nodes_by_name', 'settings': {'keywords': ['INT', 'Decal']}})
 
-            remover_mode = self.part_remover_mode.get()
-            if level >= 3 and remover_mode != 'none':
-                threshold = float(self.physical_threshold.get() if remover_mode == 'physical' else self.relative_threshold.get())
-                pipeline.append({'type': 'part_remover', 'settings': {'type': remover_mode, 'threshold': threshold}})
+            # Add Part Remover step if configured for this LOD
+            remover_mode = string_vars['removerMode'].get()
+            if remover_mode != 'None':
+                try:
+                    threshold = float(string_vars['removerThreshold'].get())
+                    pipeline.append({
+                        'type': 'part_remover', 
+                        'settings': {
+                            'type': remover_mode.lower(),
+                            'threshold': threshold
+                        }
+                    })
+                except (ValueError, TypeError):
+                     raise ValueError(f"Invalid value for Part Remover Threshold on LOD {level}. It must be a number.")
 
             # Add the standard reduction step with selected mode
             mode_str = data['mode_var'].get()
-            string_vars = data['string_vars']
             
             settings = {
                 'modularSeamReductionRatio': float(string_vars['modularSeamReductionRatio'].get()),
